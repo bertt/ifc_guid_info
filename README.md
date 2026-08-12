@@ -88,15 +88,27 @@ shape by:
 If the element is an instance, the tool additionally prints:
 
 - **Transformation matrix** — the full 4x4 transformation matrix in world
-  coordinates, computed as `ObjectPlacement × IfcMappedItem transform`. This
-  is the matrix that positions the shared geometry for this specific
-  instance.
+  coordinates. This matrix is obtained directly from the geometry engine
+  (`ifcopenshell.geom`, with `USE_WORLD_COORDS` disabled) rather than
+  manually combining `ObjectPlacement` with the `IfcMappedItem`
+  transformation, so it reflects the exact local-to-world transform that
+  was actually applied to generate the element's geometry.
 - **Translation (x, y, z)** — the origin of the instance in world
   coordinates, extracted from the last column of the matrix.
 - **Scale (sx, sy, sz)** — the length of each of the matrix's three axis
   columns, i.e. how much the shared geometry is scaled along each local
   axis for this instance.
 - **Rotation angles (roll, pitch, yaw)** — see below.
+- **Local origin** — the minimum corner of the shape's own bounding box,
+  expressed in the local/body coordinate system of the shared
+  `IfcRepresentationMap` (i.e. before the instance transformation is
+  applied). This shows how far the actual geometry sits away from the
+  representation's local `(0, 0, 0)` origin — useful because the matrix's
+  translation is the origin of the local coordinate system, not
+  necessarily the position of the geometry itself. For example, if the
+  local origin is `(x, y, 3.979)` and the matrix translation is
+  `(..., ..., 65.382)`, the geometry's actual world bounding box starts at
+  roughly `65.382 + 3.979 = 69.361`.
 
 ### 3. Rotation angles (roll, pitch, yaw)
 
@@ -130,6 +142,15 @@ several possible Euler angle conventions (others include XYZ, ZXY, etc.),
 so the ZYX convention is explicitly labeled in the output to avoid
 ambiguity when comparing against other tools.
 
+**Gimbal lock:** when `pitch` is exactly (or very close to) ±90°, `cos(pitch)`
+is 0 and the standard formulas above degenerate to `arctan2(0, 0)`, making
+`roll` and `yaw` individually indeterminate — only their combination is
+mathematically defined by the matrix. In that case the tool follows the
+common convention of fixing `roll` to `0°` and folding the entire rotation
+into `yaw`, computed instead from the matrix's remaining off-diagonal
+terms. This avoids silently reporting `yaw = 0°` when the rotation clearly
+isn't zero.
+
 ### 4. Geometry
 
 Prints:
@@ -155,7 +176,7 @@ INSTANCE
 ============================================================
 This element IS an instance: the geometry is reused 6x.
 
-Transformation matrix (world coordinates):
+Transformation matrix (world coordinates, from geometry):
   [     0.57507,     -0.81810,      0.00000, 1351138.98009]
   [     0.81810,      0.57507,      0.00000, 6240394.70290]
   [     0.00000,      0.00000,      1.00000,     65.38200]
@@ -163,6 +184,7 @@ Transformation matrix (world coordinates):
 Translation (x,y,z)      : 1351138.980, 6240394.703, 65.382
 Scale (sx,sy,sz)         : 1.00000, 1.00000, 1.00000
 Rotation roll,pitch,yaw  : 0.000°, -0.000°, 54.895° (degrees, ZYX convention)
+Local origin (bounding box min, local coords of shared representation): -0.011, -1.764, 3.979
 
 ============================================================
 GEOMETRY
