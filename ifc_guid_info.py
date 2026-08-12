@@ -147,9 +147,21 @@ def matrix_to_translation_scale_rotation(matrix):
         if scale[i] != 0:
             rotation[:, i] = rotation[:, i] / scale[i]
 
-    pitch = -np.arcsin(np.clip(rotation[2, 0], -1.0, 1.0))
-    roll = np.arctan2(rotation[2, 1], rotation[2, 2])
-    yaw = np.arctan2(rotation[1, 0], rotation[0, 0])
+    r20 = np.clip(rotation[2, 0], -1.0, 1.0)
+    pitch = -np.arcsin(r20)
+
+    # Gimbal lock: when pitch is +/-90 degrees, cos(pitch) == 0 and roll/yaw
+    # can no longer be separated from the matrix entries normally used
+    # below (they all reduce to 0/0). Only their combination is defined, so
+    # by convention we fix roll to 0 and fold the whole rotation into yaw,
+    # using the off-diagonal terms that remain valid in this configuration.
+    if np.isclose(abs(r20), 1.0, atol=1e-6):
+        roll = 0.0
+        sin_pitch = -r20
+        yaw = np.arctan2(-rotation[0, 1], sin_pitch * rotation[0, 2])
+    else:
+        roll = np.arctan2(rotation[2, 1], rotation[2, 2])
+        yaw = np.arctan2(rotation[1, 0], rotation[0, 0])
 
     return translation, scale, np.degrees([roll, pitch, yaw])
 
@@ -158,9 +170,12 @@ def print_instance_info(ifc_file, element):
     """Print whether the element is an instance (shared geometry) or not.
 
     If it is an instance, also print the transformation matrix of this
-    specific instance (world coordinates: ObjectPlacement combined with
-    the IfcMappedItem transformation), along with the derived translation,
-    scale and rotation angles (roll, pitch, yaw).
+    specific instance, along with the derived translation, scale and
+    rotation angles (roll, pitch, yaw), and the local origin point of the
+    shared representation. The matrix is taken directly from the geometry
+    engine (the actual local-to-world transformation that was applied to
+    generate the element's geometry), rather than manually combining
+    ObjectPlacement with the IfcMappedItem transformation.
     """
     print()
     print("=" * 60)
@@ -180,32 +195,41 @@ def print_instance_info(ifc_file, element):
         print("No instance-specific IfcMappedItem found to compute the transformation.")
         return
 
-    placement_matrix = np.eye(4)
-    placement = getattr(element, "ObjectPlacement", None)
-    if placement is not None:
-        try:
-            placement_matrix = ifcopenshell.util.placement.get_local_placement(placement)
-        except Exception as exc:
-            print(f"Warning: ObjectPlacement could not be determined ({exc})")
+    # Derive the transformation matrix from the actual geometry (as computed
+    # by the geometry engine) instead of manually combining ObjectPlacement
+    # with the IfcMappedItem transformation. With USE_WORLD_COORDS disabled,
+    # the returned vertices stay in local/body coordinates and
+    # shape.transformation.matrix holds exactly the local-to-world matrix
+    # that was actually applied to produce the element's geometry.
+    settings = ifcopenshell.geom.settings()
+    settings.set(settings.USE_WORLD_COORDS, False)
+    try:
+        shape = ifcopenshell.geom.create_shape(settings, element)
+        world_matrix = np.array(shape.transformation.matrix).reshape(4, 4, order="F")
+    except Exception as exc:
+        print(f"Could not determine transformation from geometry: {exc}")
+        return
 
-    for idx, mapped_item in enumerate(own_mapped_items, start=1):
-        try:
-            item_matrix = ifcopenshell.util.placement.get_mappeditem_transformation(mapped_item)
-        except Exception as exc:
-            print(f"Could not determine transformation of IfcMappedItem #{mapped_item.id()}: {exc}")
-            continue
+    # Local origin point of the shared representation: the minimum corner
+    # of the geometry's own bounding box, expressed in the local/body
+    # coordinate system of the shared IfcRepresentationMap (i.e. before the
+    # instance transformation is applied). This shows how far the actual
+    # geometry sits away from the representation's local (0,0,0) origin.
+    local_verts = np.array(shape.geometry.verts).reshape(-1, 3)
+    local_origin = local_verts.min(axis=0)
 
-        world_matrix = placement_matrix @ item_matrix
+    print(f"\nTransformation matrix (world coordinates, from geometry):")
+    for row in world_matrix:
+        print("  [" + ", ".join(f"{v:12.5f}" for v in row) + "]")
 
-        label = "" if len(own_mapped_items) == 1 else f" ({idx})"
-        print(f"\nTransformation matrix{label} (world coordinates):")
-        for row in world_matrix:
-            print("  [" + ", ".join(f"{v:12.5f}" for v in row) + "]")
-
-        translation, scale, (roll, pitch, yaw) = matrix_to_translation_scale_rotation(world_matrix)
-        print(f"Translation (x,y,z)      : {translation[0]:.3f}, {translation[1]:.3f}, {translation[2]:.3f}")
-        print(f"Scale (sx,sy,sz)         : {scale[0]:.5f}, {scale[1]:.5f}, {scale[2]:.5f}")
-        print(f"Rotation roll,pitch,yaw  : {roll:.3f}°, {pitch:.3f}°, {yaw:.3f}° (degrees, ZYX convention)")
+    translation, scale, (roll, pitch, yaw) = matrix_to_translation_scale_rotation(world_matrix)
+    print(f"Translation (x,y,z)      : {translation[0]:.3f}, {translation[1]:.3f}, {translation[2]:.3f}")
+    print(f"Scale (sx,sy,sz)         : {scale[0]:.5f}, {scale[1]:.5f}, {scale[2]:.5f}")
+    print(f"Rotation roll,pitch,yaw  : {roll:.3f}°, {pitch:.3f}°, {yaw:.3f}° (degrees, ZYX convention)")
+    print(
+        f"Local origin (bounding box min, local coords of shared representation): "
+        f"{local_origin[0]:.3f}, {local_origin[1]:.3f}, {local_origin[2]:.3f}"
+    )
 
 
 def print_geometry(ifc_file, element):
